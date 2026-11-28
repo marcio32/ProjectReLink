@@ -208,10 +208,9 @@ bool memory_is_meter(uint64_t guest);
 ///   RX_VK_METER_HOLD  the game's read of those sums given the last result again when no new one has landed
 ///   RX_VK_LATE_SEQ    a capture's late pages wait for the submit that holds their write-back, not the submission's last
 ///   RX_VK_CAPTURE_WAIT_WHO (2 with it)  the presenting thread's captures do not wait
-/// On by default on every card (the maintainer's choice of 19/11; measured and watched on NVIDIA only: on AMD and Intel
-/// cards nobody has looked at it yet). RX_VK_FAST_SYNC=0 turns it off.
+/// Off by default. RX_VK_FAST_SYNC=1 opts in to all four parts; each part's own variable still overrides that default.
 inline bool fast_sync_all() {
-    static const bool all = getenv("RX_VK_FAST_SYNC") ? atoi(getenv("RX_VK_FAST_SYNC")) != 0 : true;
+    static const bool all = getenv("RX_VK_FAST_SYNC") ? atoi(getenv("RX_VK_FAST_SYNC")) != 0 : false;
     return all;
 }
 inline bool fast_sync_part(const char* name) {
@@ -254,7 +253,7 @@ uint64_t gpu_pool_start(uint64_t gpu); // (EvilOOT) and where it begins
 bool create_buffer_cached(uint64_t size, VkBufferUsageFlags usage, VkBuffer& buffer, VmaAllocation& allocation,
                           void** mapped, bool dedicated = false);   // (vk_vma.cpp: cached host memory, mapped)
 void flush_mapped(VmaAllocation allocation, uint64_t size);
-void invalidate_mapped(VmaAllocation allocation, uint64_t size);   // (the CPU is to read what the GPU wrote: a no-op in coherent memory)
+void invalidate_mapped(VmaAllocation allocation, uint64_t size, uint64_t offset = 0);   // (the CPU is to read what the GPU wrote: a no-op in coherent memory)
 void memory_stamp_gpu(uint64_t guest, uint64_t size);   // (a GPU write: memory_stamp, and the pages noted)
 void memory_protect_gpu(uint64_t guest, uint64_t size);  // (RX_VK_PROTECT_BARE=1: pages a shader writes through a table pointer)
 /// (vk_replay.cpp) guest memory as the stream's place sees it: as submitted, the stream's uniform updates before it over it

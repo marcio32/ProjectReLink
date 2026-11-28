@@ -4103,7 +4103,11 @@ void mirror_free(Pool& p) {
     pools_gen++;   // (a parallel replay thread's pool cache: looked up again)
 }
 void mirrors_give_back(uint64_t want_bytes) {   // (pools_mu held)
-    static const bool keep = getenv("RX_VK_MIRROR_KEEP") != nullptr;   // (A/B: mirrors kept, as before)
+    // Intel's default avoids device loss seen on Arc while loading; the mirror budget still bounds retained VRAM.
+    // RX_VK_MIRROR_KEEP=0/1 explicitly overrides that default.
+    static const bool keep = getenv("RX_VK_MIRROR_KEEP") ? getenv("RX_VK_MIRROR_KEEP")[0] != '0' : dev.props.vendorID == 0x8086;
+    static bool told;
+    if (!told) told = true, logf("vk: mirrors: %s", keep ? "kept" : "given back");
     if (keep) return;
     for (auto& nh : retired_pools) {
         Pool& p = nh.mapped();
