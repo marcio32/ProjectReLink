@@ -41,10 +41,9 @@
 // NVIDIA's NGX SDK is not part of ReLink (NVIDIA's license): a local build fetches it (scripts/ngx_sdk.py) and builds with
 // RELINK_NGX_SDK, which compiles this file with RELINK_NGX. Without it the NGX parts (under RELINK_NGX) are left out and
 // DLSS and DLAA are not offered; FSR still is.
-// AMD FSR (RX_VK_DLSS=3, or 4 for its native anti-aliasing, the 3D at full size as with DLAA): the same inputs, given to FFX's
-// upscaler with the camera's planes and field of view read from its projection. RX_VK_FSR_SRGB=0: its colour said to be
-// linear (by default FFX is told it is gamma-encoded, as it is). RX_VK_FSR_JITTER=flip: the jitter given with the other sign
-// (a test of the sign).
+// AMD FSR (RX_VK_DLSS=3, or 4 for its native anti-aliasing, the 3D at full size as with DLAA): linear colour, and the same
+// depth and motion, given to FFX's upscaler with the camera's planes and field of view read from its projection.
+// RX_VK_FSR_JITTER=flip: the jitter given with the other sign (a test of the sign).
 // NGX's core is the driver's (Windows: _nvngx.dll, which NVIDIA's loader finds in the driver's own folder; Linux:
 // libnvidia-ngx.so). It is never put beside the game: a copy there would be loaded in place of the driver's.
 #include "vk_dlss.h"
@@ -1460,12 +1459,9 @@ bool make_fsr(uint32_t rw, uint32_t rh, uint32_t dw, uint32_t dh, const Camera& 
     State& s = st();
     const bool dynamic = opts.resolution == 0 && dw != rw;
     // (relink: the FSR version row, opts.fsr_version 1: FSR 3.1 over the runtime's default (FSR 4 where it gives it). A change
-    // of row is a change of flags: a new upscaler. The colour given is gamma-encoded unless RX_VK_FSR_SRGB=0: FSR 4 is told at
-    // its creation)
-    static const bool perceptual = env_switch("RX_VK_FSR_SRGB") != 0;
+    // of row is a change of flags: a new upscaler. LDR input is made linear by dlss_prep.comp; HDR input is already linear.)
     const unsigned flags = (cam.infinite ? FSR_DEPTH_INFINITE : 0u) | (dynamic ? FSR_DYNAMIC : 0u) |
-                           (opts.fsr_version == 1 && fsr31_available() ? FSR_V31 : 0u) |
-                           (perceptual && !hdr ? FSR_PERCEPTUAL : 0u) | (hdr ? FSR_HDR : 0u);
+                           (opts.fsr_version == 1 && fsr31_available() ? FSR_V31 : 0u) | (hdr ? FSR_HDR : 0u);
     if (s.fsr && s.fsr_ow == dw && s.fsr_oh == dh && s.fsr_flags == flags && rw <= s.fsr_rw && rh <= s.fsr_rh) {
         s.fsr_iw = std::max(s.fsr_iw, rw), s.fsr_ih = std::max(s.fsr_ih, rh);
         return true;
@@ -1629,13 +1625,10 @@ void dlss_note_scene_draw(const Texture* color0, uint32_t width, uint32_t height
     // b = -2 f n / (f - n), so n = b / (a - 1) and f = b / (a + 1), none when a is -1. The depth buffer then holds
     // (z / w + 1) / 2, which is what a 0-to-1 projection with the same planes writes: the depth FSR expects. Row 1's second
     // value is the cotangent of half the vertical field of view. Values that do not make a camera keep the last ones
-    const float p11 = c[0x84 / 4], a = c[0x98 / 4], bb = c[0x9c / 4];
-    const float n_z = bb / (a - 1.0f);
-    const bool infinite = std::fabs(a + 1.0f) < 1e-6f;
-    const float f_z = infinite ? 0.0f : bb / (a + 1.0f);
-    if (p11 > 0.0f && std::isfinite(n_z) && n_z > 0.0f && (infinite || (std::isfinite(f_z) && f_z > n_z))) {
-        k.near_z = n_z, k.far_z = infinite ? 1e30f : f_z, k.infinite = infinite;
-        k.fov_y = 2.0f * std::atan(1.0f / p11);
+    dlss_math::CameraProjection projection;
+    if (dlss_math::camera_projection(c[0x84 / 4], c[0x98 / 4], c[0x9c / 4], projection)) {
+        k.near_z = projection.near_z, k.far_z = projection.far_z, k.infinite = projection.infinite;
+        k.fov_y = projection.fov_y;
     }
     k.width = width, k.height = height, k.depth = depth, k.depth_gen = texture_destroy_generation(), k.frame = now;
     k.valid = true;
@@ -2095,13 +2088,9 @@ bool dlss_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
         reset = true, motion = false;
     }
     pc.jitter[0] = cam.jitter[0], pc.jitter[1] = cam.jitter[1];
-    // (relink, 0.7.9.3) FSR 3.1 given linear colour: its provider ignores the dispatch's sRGB flag (AMD's FSR 3.1 source reads
-    // no such flag), so the square root of the colour was accumulated and weighed as if it were linear. dlss_prep.comp squares
-    // it (bit 3) and dlss_out.comp takes FSR's linear picture back. FSR 4 is told the colour is gamma-encoded at its creation:
-    // it keeps it. RX_VK_FSR_LINEAR=0 / 1 over the default
-    static const int fsr_linear_env = env_switch("RX_VK_FSR_LINEAR");
-    const bool fsr4_used = fsr && !(s.fsr_flags & FSR_V31) && fsr4_available();
-    const bool fsr_linear = fsr && !fsr4_used && fsr_linear_env > 0 && !hdr_path;
+    // (relink, 0.7.9.3) FSR takes linear colour. The network's perceptual LDR input is squared in dlss_prep.comp; the HDR
+    // scene is already linear. The output pass keeps FSR's linear result while sharpening in the perceptual domain.
+    const bool fsr_linear = fsr && !hdr_path;
     pc.size[0] = (int32_t)rw, pc.size[1] = (int32_t)rh;
     // (relink, 0.7.9.3: RX_VK_UPSCALE_INPUT=composite: the game's composite before its SMAA, this frame's, the scene's size)
     VkImageView color_in = in_view;
@@ -2277,8 +2266,6 @@ bool dlss_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
         f.far_z = cam.near_z > 0 ? cam.far_z : 100000.0f;
         f.fov_y = cam.fov_y > 0 ? cam.fov_y : 0.8f;
         f.meters = kFsrMeters;
-        static const bool linear = env_switch("RX_VK_FSR_SRGB") == 0;
-        f.perceptual = !linear && !fsr_linear && !hdr_path;   // (dlss_prep.comp's colour is the network's input: the square root of the tonemapped colour)
         const uint32_t r = fsr_dispatch(s.fsr, cmd, f);
         note_work();   // (FFX's own commands, which vk_work.h does not see)
         layouts(cmd, inputs, n_inputs, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
