@@ -913,10 +913,11 @@ void post_pass(VkCommandBuffer cmd, State& s, int mode, VkImageView scene, VkIma
 }  // namespace
 
 void dlss_note_post_draw(VkCommandBuffer cmd, uint64_t key, Texture* color0, uint32_t w, uint32_t h, const NvnState& ns) {
+    if ((key != composite_key() && key != bloom_key()) || !color0) return;
     // (relink, Part B) the composite and bloom are RGBA16F while PsychoV35 is on, B10G11R11 otherwise (hos_scene_rgba16f)
     const bool fmt_ok = color0->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
                         (scene_tonemap_on() && color0->format == VK_FORMAT_R16G16B16A16_SFLOAT);
-    if ((key != composite_key() && key != bloom_key()) || !color0 || !fmt_ok) return;
+    if (!fmt_ok) return;
     State& s = st();
     const uint64_t now = texture_frame_no();
     if (key == bloom_key()) {
@@ -1944,6 +1945,7 @@ bool dlss_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
     std::lock_guard lk(s.mu);
     if (!known) {   // (another network of the upscale's shape: only the scene into the picture, the rest untouched and unsaid)
         const Camera& c = s.cam;
+        if (!in || !out) return false;
         // (the gameplay networks' own formats: they sample the scene's B10G11R11 colour and write the B10G11R11 picture.
         // Other cooperative-matrix networks of the same shape (one RGBA8 into A2B10G10R10, RGB9E5 into B10G11R11) are not it.
         // Under PsychoV35 both the scene input and the picture output are RGBA16F (hos_scene_rgba16f))
@@ -1951,8 +1953,7 @@ bool dlss_upscale(VkCommandBuffer cmd, uint64_t key, bool known, Texture* in, Vk
                               (scene_tonemap_on() && in->format == VK_FORMAT_R16G16B16A16_SFLOAT);
         const bool picture_out = out->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
                                  (scene_tonemap_on() && out->format == VK_FORMAT_R16G16B16A16_SFLOAT);
-        if (!in || !out || !scene_in || !picture_out ||
-            (out->width >> out_level) <= in->width)
+        if (!scene_in || !picture_out || (out->width >> out_level) <= in->width)
             return false;
         // (one in the gameplay networks' formats whose input is not this frame's scene: counted for the status line)
         if (!c.valid || texture_frame_no() - c.frame > 1 || in->width != c.width || in->height != c.height)
